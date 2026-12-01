@@ -3,6 +3,7 @@ set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
   echo "Usage: ~/dlaudio <youtube-id-or-url> <output-filename> [start_trim:end_trim]" >&2
+  echo "Firefox cookies are detected automatically. Override: DLAUDIO_COOKIES_BROWSER=chrome (or none)." >&2
   exit 1
 fi
 
@@ -23,9 +24,51 @@ tmp="$(mktemp -u /tmp/dlyt.XXXXXX)"
 # cleanup
 trap 'rm -f ${tmp}.* "${wavfile:-}"' EXIT
 
+# Prefer the newest readable Firefox cookie database for this operating system.
+cookie_args=(--no-cookies-from-browser)
+if [[ -n "${DLAUDIO_COOKIES_BROWSER:-}" ]]; then
+  if [[ "$DLAUDIO_COOKIES_BROWSER" != none ]]; then
+    cookie_args=(--cookies-from-browser "$DLAUDIO_COOKIES_BROWSER")
+  fi
+else
+  firefox_roots=()
+  case "$(uname -s)" in
+    Darwin)
+      firefox_roots=(
+        "$HOME/Library/Application Support/Firefox"
+        "$HOME/Library/Containers/org.mozilla.firefox/Data/Library/Application Support/Firefox"
+      )
+      ;;
+    Linux)
+      firefox_roots=(
+        "${XDG_CONFIG_HOME:-$HOME/.config}/mozilla/firefox"
+        "$HOME/.mozilla/firefox"
+        "$HOME/.var/app/org.mozilla.firefox/config/mozilla/firefox"
+        "$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox"
+        "$HOME/snap/firefox/common/.mozilla/firefox"
+      )
+      ;;
+  esac
+
+  cookie_db=""
+  for root in "${firefox_roots[@]}"; do
+    for candidate in "$root"/cookies.sqlite "$root"/*/cookies.sqlite "$root"/Profiles/*/cookies.sqlite; do
+      if [[ -f "$candidate" && -r "$candidate" && ( -z "$cookie_db" || "$candidate" -nt "$cookie_db" ) ]]; then
+        cookie_db="$candidate"
+      fi
+    done
+  done
+
+  if [[ -n "$cookie_db" ]]; then
+    cookie_args=(--cookies-from-browser "firefox:${cookie_db%/*}")
+  else
+    echo "No readable Firefox cookies found; downloading without browser cookies." >&2
+  fi
+fi
+
 # download best audio only
 yt-dlp \
-  --cookies-from-browser firefox \
+  "${cookie_args[@]}" \
   --remote-components ejs:github \
   -f 'bestaudio' \
   -o "${tmp}.%(ext)s" \
